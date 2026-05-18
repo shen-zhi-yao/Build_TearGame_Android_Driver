@@ -1,118 +1,106 @@
-name: Android Kernel 612
+name: build
 
 on:
   workflow_dispatch:
     inputs:
-      android_version:
-        description: 'Android Version (Kernel) (e.g., 16)'
+      kernel_url:
+        description: 'Kernel source URL'
         required: true
-        default: '16'
-      kernel_version:
-        description: 'Kernel Version (e.g., 6.12)'
+        default: 'https://android.googlesource.com/kernel/common'
+      kernel_branch:
+        description: 'Kernel branch'
         required: true
-        default: '6.12'
-      target_arch:
-        description: 'Target Architecture (aarch64, x86_64, etc.)'
+        default: 'android13-5.10-lts'
+      kernel_defconfig:
+        description: 'Kernel defconfig'
         required: true
-        default: 'aarch64'
-      mirror:
-        description: 'Mirror source (tuna/ustc/google)'
+        default: 'gki_defconfig'
+      driver_url:
+        description: 'Driver source URL'
         required: true
-        default: 'tuna'
+        default: 'https://github.com/tearhacker/TearGame_KernelDriver_Android_WriteReadMemory.git'
+      driver_branch:
+        description: 'Driver branch'
+        required: true
+        default: 'main'
 
 jobs:
   build:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     env:
-      # 强制启用 Node24 消除警告
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+      ARTIFACTS_DIR: ./artifacts
+      DRIVER_NAME: teargame_driver.ko
 
     steps:
-      - name: Checkout repository
+      - name: Checkout code
         uses: actions/checkout@v5
 
-      - name: Check disk space
-        run: df -h
+      - name: Set up Android kernel source
+        run: |
+          # 直接拉取内核源码，不用 repo（避免目录删除问题）
+          git clone --depth 1 --branch ${{ github.event.inputs.kernel_branch }} ${{ github.event.inputs.kernel_url }} kernel
+          cd kernel
+          git log -1 --oneline
 
-      - name: Install dependencies
+      - name: Copy kerneldriver
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential flex bison libssl-dev libelf-dev bc python-is-python3 git-core gnupg curl zlib1g-dev libncurses5 unzip rsync
+          git clone --depth 1 --branch ${{ github.event.inputs.driver_branch }} ${{ github.event.inputs.driver_url }} driver
+          cp -r driver/* kernel/
 
-      - name: Install repo tool
+      - name: Modify Makefile
         run: |
-          if ! command -v repo &> /dev/null; then
-            sudo curl -L https://mirrors.tuna.tsinghua.edu.cn/git/git-repo -o /usr/local/bin/repo
-            sudo chmod a+x /usr/local/bin/repo
-          fi
-          git config --global user.email "builder@github.com"
-          git config --global user.name "Kernel Builder"
-          git config --global color.ui false
+          cd kernel
+          echo "obj-m += teargame_driver.o" >> Makefile
 
-      - name: Set mirror URL
-        id: mirror
+      - name: Add module to GKI modules list
         run: |
-          case "${{ github.event.inputs.mirror }}" in
-            tuna)
-              echo "MANIFEST_URL=https://mirrors.tuna.tsinghua.edu.cn/git/AOSP/kernel/manifest" >> $GITHUB_ENV
-              echo "REPO_URL=https://mirrors.tuna.tsinghua.edu.cn/git/AOSP" >> $GITHUB_ENV
-              ;;
-            ustc)
-              echo "MANIFEST_URL=https://mirrors.ustc.edu.cn/aosp/kernel/manifest" >> $GITHUB_ENV
-              echo "REPO_URL=https://mirrors.ustc.edu.cn/aosp" >> $GITHUB_ENV
-              ;;
-            google)
-              echo "MANIFEST_URL=https://android.googlesource.com/kernel/manifest" >> $GITHUB_ENV
-              echo "REPO_URL=https://android.googlesource.com" >> $GITHUB_ENV
-              ;;
-          esac
+          cd kernel
+          echo "teargame_driver.ko" >> modules.order
 
-      - name: Set up Android Kernel source
+      - name: Prepare module list for legacy builds
         run: |
-          mkdir -p android-kernel && cd android-kernel
-          
-          repo init -u ${{ env.MANIFEST_URL }} -b common-android${{ github.event.inputs.android_version }}-${{ github.event.inputs.kernel_version }} --depth=1
-          
-          if [ "${{ github.event.inputs.mirror }}" != "google" ]; then
-            sed -i "s|https://android.googlesource.com|${{ env.REPO_URL }}|g" .repo/manifests/default.xml
-          fi
-          
-          repo sync -c --no-tags --optimized-fetch --force-sync --no-clone-bundle -j$(nproc)
-          
-      - name: Check disk after sync
-        run: |
-          df -h
-          du -sh android-kernel/
+          cd kernel
+          echo "teargame_driver.ko" >> modules.builtin
 
       - name: Increase stack frame size limit
         run: |
-          cd android-kernel
-          if [ -f common/Makefile ]; then
-            find . -type f -name "Makefile*" -exec sed -i 's/-Wframe-larger-than=[0-9]*/-Wframe-larger-than=4096/g' {} +
-            grep -q "FRAME_WARN" common/Makefile || echo 'KBUILD_CFLAGS += -Wframe-larger-than=4096' >> common/Makefile
-          fi
+          cd kernel
+          find . -type f -name "Makefile*" -exec sed -i 's/-Wframe-larger-than=[0-9]*/-Wframe-larger-than=4096/g' {} +
+          grep -q "KBUILD_CFLAGS.*-Wframe-larger-than" Makefile || echo 'KBUILD_CFLAGS += -Wframe-larger-than=4096' >> Makefile
 
-      - name: Build kernel
+      - name: Install dependencies
         run: |
-          cd android-kernel
-          if [ ${{ github.event.inputs.android_version }} -le 13 ]; then
-            BUILD_CONFIG=common/build.config.gki.${{ github.event.inputs.target_arch }} LTO=thin build/build.sh -j$(nproc)
-            OUTPUT_PATH="out/android${{ github.event.inputs.android_version }}-${{ github.event.inputs.kernel_version }}/dist"
-          else
-            echo "Using Bazel build system for Android ${{ github.event.inputs.android_version }}"
-            tools/bazel run //common:kernel_${{ github.event.inputs.target_arch }}_dist
-            OUTPUT_PATH="out/kernel_${{ github.event.inputs.target_arch }}"
-          fi
-          echo "OUTPUT_PATH=$OUTPUT_PATH" >> $GITHUB_ENV
-          ls -la ${OUTPUT_PATH}
+          sudo apt update && sudo apt install -y build-essential flex bison libssl-dev libelf-dev bc python-is-python3
 
-      - name: Upload kernel artifacts
+      - name: Fix missing kprobe symbols for Android 13
+        run: |
+          cd kernel
+          sed -i 's/# CONFIG_KPROBES is not set/CONFIG_KPROBES=y/' .config || true
+
+      - name: Build kernel module
+        run: |
+          cd kernel
+          make ${{ github.event.inputs.kernel_defconfig }}
+          make -j$(nproc) modules
+
+      - name: Create artifacts directory
+        run: mkdir -p ${{ env.ARTIFACTS_DIR }}
+
+      - name: Copy built kernel module to artifacts
+        run: |
+          # 用 find 兜底复制所有 .ko 文件，避免路径错误
+          find kernel -name "*.ko" -exec cp {} ${{ env.ARTIFACTS_DIR }}/ \;
+          ls -la ${{ env.ARTIFACTS_DIR }}/
+
+      - name: Upload artifacts
         uses: actions/upload-artifact@v5
         with:
-          name: android-kernel-${{ github.event.inputs.android_version }}-${{ github.event.inputs.kernel_version }}-${{ github.event.inputs.target_arch }}
-          path: android-kernel/${{ env.OUTPUT_PATH }}
+          name: kernel-driver-modules
+          path: ${{ env.ARTIFACTS_DIR }}/
+          retention-days: 30
 
       - name: Cleanup workspace
         if: always()
         run: |
-          rm -rf android-kernel
+          rm -rf kernel driver artifacts
