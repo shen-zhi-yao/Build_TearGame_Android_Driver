@@ -28,12 +28,11 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      # 强制启用 Node.js 24，消除弃用警告
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
       ARTIFACTS_DIR: ./artifacts
+      ARCH: arm64
 
     steps:
-      # 升级到支持 Node.js 24 的最新版本
       - name: Checkout code
         uses: actions/checkout@v5
 
@@ -69,31 +68,34 @@ jobs:
           find . -type f -name "Makefile*" -exec sed -i 's/-Wframe-larger-than=[0-9]*/-Wframe-larger-than=4096/g' {} +
           grep -q "KBUILD_CFLAGS.*-Wframe-larger-than" Makefile || echo 'KBUILD_CFLAGS += -Wframe-larger-than=4096' >> Makefile
 
-      - name: Install dependencies
+      - name: Install full build dependencies
         run: |
-          sudo apt update && sudo apt install -y build-essential flex bison libssl-dev libelf-dev bc python-is-python3
+          sudo apt update -y
+          sudo apt install -y build-essential flex bison libssl-dev libelf-dev bc python-is-python3 gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
 
-      - name: Fix missing kprobe symbols for Android 13
+      - name: Fix missing kprobe symbols
         run: |
           cd kernel
-          sed -i 's/# CONFIG_KPROBES is not set/CONFIG_KPROBES=y/' .config || true
+          sed -i 's/# CONFIG_KPROBES is not set/CONFIG_KPROBES=y/' .config 2>/dev/null || true
 
-      - name: Build kernel module
+      - name: Build kernel module correctly
         run: |
           cd kernel
+          make mrproper
           make ${{ github.event.inputs.kernel_defconfig }}
+          make modules_prepare
           make -j$(nproc) modules
 
-      # 关键修复：创建目录并复制驱动文件
-      - name: Prepare artifacts directory
+      - name: Prepare artifacts & copy ko
         run: |
           mkdir -p ${{ env.ARTIFACTS_DIR }}
-          # 递归查找所有 .ko 文件，复制到 artifacts 目录
+          # 精准复制目标驱动
+          find kernel -name "teargame_driver.ko" -exec cp {} ${{ env.ARTIFACTS_DIR }}/ \;
+          # 兜底复制所有ko
           find kernel -name "*.ko" -exec cp {} ${{ env.ARTIFACTS_DIR }}/ \;
-          # 打印目录内容，方便排查
+          echo "===== 编译产物列表 ====="
           ls -la ${{ env.ARTIFACTS_DIR }}/
 
-      # 升级到支持 Node.js 24 的最新版本
       - name: Upload artifacts
         uses: actions/upload-artifact@v5
         with:
