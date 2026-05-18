@@ -23,10 +23,13 @@ on:
 jobs:
   build:
     runs-on: self-hosted
-    
+    env:
+      # 强制启用 Node24 消除警告
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@v5
 
       - name: Check disk space
         run: df -h
@@ -68,12 +71,10 @@ jobs:
         run: |
           mkdir -p android-kernel && cd android-kernel
           
-          # 使用镜像初始化
           repo init -u ${{ env.MANIFEST_URL }} -b common-android${{ github.event.inputs.android_version }}-${{ github.event.inputs.kernel_version }} --depth=1
           
-          # 替换 manifest 中的 URL 为镜像
           if [ "${{ github.event.inputs.mirror }}" != "google" ]; then
-            sed -i 's|https://android.googlesource.com|${{ env.REPO_URL }}|g' .repo/manifests/default.xml
+            sed -i "s|https://android.googlesource.com|${{ env.REPO_URL }}|g" .repo/manifests/default.xml
           fi
           
           repo sync -c --no-tags --optimized-fetch --force-sync --no-clone-bundle -j$(nproc)
@@ -103,13 +104,13 @@ jobs:
             OUTPUT_PATH="out/kernel_${{ github.event.inputs.target_arch }}"
           fi
           echo "OUTPUT_PATH=$OUTPUT_PATH" >> $GITHUB_ENV
+          ls -la ${OUTPUT_PATH}
 
       - name: Upload kernel artifacts
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v5
         with:
           name: android-kernel-${{ github.event.inputs.android_version }}-${{ github.event.inputs.kernel_version }}-${{ github.event.inputs.target_arch }}
-          path: |
-            android-kernel/${{ env.OUTPUT_PATH }}
+          path: android-kernel/${{ env.OUTPUT_PATH }}
 
       - name: Cleanup workspace
         if: always()
