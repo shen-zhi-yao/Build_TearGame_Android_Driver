@@ -28,17 +28,17 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
+      # 强制启用 Node.js 24，消除弃用警告
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
       ARTIFACTS_DIR: ./artifacts
-      DRIVER_NAME: teargame_driver.ko
 
     steps:
+      # 升级到支持 Node.js 24 的最新版本
       - name: Checkout code
         uses: actions/checkout@v5
 
       - name: Set up Android kernel source
         run: |
-          # 直接拉取内核源码，不用 repo（避免目录删除问题）
           git clone --depth 1 --branch ${{ github.event.inputs.kernel_branch }} ${{ github.event.inputs.kernel_url }} kernel
           cd kernel
           git log -1 --oneline
@@ -84,15 +84,16 @@ jobs:
           make ${{ github.event.inputs.kernel_defconfig }}
           make -j$(nproc) modules
 
-      - name: Create artifacts directory
-        run: mkdir -p ${{ env.ARTIFACTS_DIR }}
-
-      - name: Copy built kernel module to artifacts
+      # 关键修复：创建目录并复制驱动文件
+      - name: Prepare artifacts directory
         run: |
-          # 用 find 兜底复制所有 .ko 文件，避免路径错误
+          mkdir -p ${{ env.ARTIFACTS_DIR }}
+          # 递归查找所有 .ko 文件，复制到 artifacts 目录
           find kernel -name "*.ko" -exec cp {} ${{ env.ARTIFACTS_DIR }}/ \;
+          # 打印目录内容，方便排查
           ls -la ${{ env.ARTIFACTS_DIR }}/
 
+      # 升级到支持 Node.js 24 的最新版本
       - name: Upload artifacts
         uses: actions/upload-artifact@v5
         with:
